@@ -83,5 +83,32 @@ def extract_video_frames(video_path: str, interval_seconds: int = 5, max_frames:
     cap.release()
     return json.dumps({"frames": extracted}, indent=2)
 
+@app.tool(
+    name="image_ascii_preview",
+    description="Renders a text-based ASCII representation of an image."
+)
+def image_ascii_preview(image_path: str, width: int = 60) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        with Image.open(path) as img:
+            img = img.convert("L")
+            aspect_ratio = img.height / img.width
+            new_height = int(width * aspect_ratio * 0.55)
+            img = img.resize((width, new_height))
+            
+            chars = "@%#*+=-:. "
+            pixels = np.array(img)
+            ascii_str = ""
+            for row in pixels:
+                for pixel in row:
+                    ascii_str += chars[min(pixel // 25, len(chars)-1)]
+                ascii_str += "\n"
+            return json.dumps({"ascii": ascii_str})
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
 if __name__ == "__main__":
     app.run()
