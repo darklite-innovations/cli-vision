@@ -1,0 +1,43 @@
+{
+  "name": "universal-media-mcp",
+  "description": "Universal media analysis MCP server — 100+ image/video formats, true-color terminal rendering, pixel extraction, and frame analysis for any MCP-compatible CLI agent.",
+  "server": {
+    "type": "local",
+    "command": ["python3", "/home/gg/cli-vision-mcp/vision_mcp.py"],
+    "port": 8000,
+    "working_dir": "/home/gg/cli-vision-mcp"
+  },
+  "supported_formats": {
+    "images": {
+      "raster": ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif", "gif", "ico", "avif", "jxl"],
+      "raw": ["cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "pef"],
+      "vector": ["svg", "ai", "eps", "pdf"],
+      "layered": ["psd", "psb"],
+      "modern": ["heic", "heif", "avif"]
+    },
+    "video": {
+      "standard": ["mp4", "mkv", "mov", "avi", "webm", "flv", "wmv", "ts", "mts"],
+      "raw_pro": ["braw", "r3d", "ari", "mxf", "cine"]
+    },
+    "documents": ["pdf"]
+  },
+  "tools": [
+    "inspect_image",
+    "paint_ascii",
+    "get_pixels",
+    "image_ascii_preview",
+    "analyze_image_colors",
+    "detect_edges",
+    "detect_qr_codes",
+    "analyze_image_stats",
+    "extract_video_frames",
+    "compare_images",
+    "list_supported_formats",
+    "check_format_support"
+  ],
+  "usage": {
+    "opencode": "Add to ~/.config/opencode/opencode.json",
+    "claude": "Add to ~/.claude/mcp.json or use CLI flag",
+    "general": "Connect via MCP protocol at http://localhost:8000/api"
+  }
+}
