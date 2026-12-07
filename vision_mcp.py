@@ -7,6 +7,7 @@ import cv2
 from PIL import Image
 import numpy as np
 import io
+import rawpy
 
 app = MCPServer(
     name="cli-vision-bridge",
@@ -14,9 +15,15 @@ app = MCPServer(
     description="Allows CLI agents to see and analyze media files."
 )
 
+def load_any(path):
+    if path.suffix.lower() == '.cr2':
+        with rawpy.imread(str(path)) as raw:
+            return Image.fromarray(raw.postprocess())
+    return Image.open(path)
+
 @app.tool(
     name="inspect_image",
-    description="Inspect an image: returns dimensions, format, file size, and a base64 data URI."
+    description="Inspect an image/RAW file: returns dimensions, format, file size, and a base64 data URI."
 )
 def inspect_image(image_path: str, max_dimension: int = 1024) -> str:
     path = Path(image_path).expanduser().resolve()
@@ -28,13 +35,13 @@ def inspect_image(image_path: str, max_dimension: int = 1024) -> str:
     mime_type = mime_type or "image/jpeg"
 
     try:
-        with Image.open(path) as img:
+        with load_any(path) as img:
             width, height = img.size
             if max(width, height) > max_dimension:
                 img.thumbnail((max_dimension, max_dimension))
             
             buffered = io.BytesIO()
-            img.save(buffered, format=img.format if img.format else "JPEG")
+            img.save(buffered, format="JPEG")
             img_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
             
             return json.dumps({
@@ -93,7 +100,7 @@ def image_ascii_preview(image_path: str, width: int = 60) -> str:
         return json.dumps({"error": f"File not found: {path}"})
     
     try:
-        with Image.open(path) as img:
+        with load_any(path) as img:
             img = img.convert("L")
             aspect_ratio = img.height / img.width
             new_height = int(width * aspect_ratio * 0.55)
@@ -111,6 +118,79 @@ def image_ascii_preview(image_path: str, width: int = 60) -> str:
         return json.dumps({"error": str(e)})
 
 @app.tool(
+    name="paint_ascii",
+    description="Renders an image as colored ANSI escape blocks so the CLI can literally print/paint the picture in the terminal."
+)
+def paint_ascii(image_path: str, width: int = 80) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        with load_any(path) as img:
+            img = img.convert("RGB")
+            aspect_ratio = img.height / img.width
+            new_height = int(width * aspect_ratio * 0.5)
+            img = img.resize((width, new_height))
+            
+            pixels = np.array(img)
+            lines = []
+            for y in range(new_height):
+                line = ""
+                for x in range(width):
+                    r, g, b = pixels[y, x]
+                    line += f"\033[48;2;{r};{g};{b}m  \033[0m"
+                lines.append(line)
+            
+            return json.dumps({"ascii_art": "\n".join(lines)})
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
+    name="get_pixels",
+    description="Returns the full RGB pixel grid of an image so a CLI agent can paint/reconstruct it pixel by pixel."
+)
+def get_pixels(image_path: str, max_dimension: int = 100) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        with load_any(path) as img:
+            img = img.convert("RGB")
+            img.thumbnail((max_dimension, max_dimension))
+            width, height = img.size
+            pixels = list(img.getdata())
+            
+            rgb_grid = []
+            for y in range(height):
+                row = []
+                for x in range(width):
+                    r, g, b = pixels[y * width + x]
+                    row.append({"x": x, "y": y, "rgb": [r, g, b]})
+                rgb_grid.append(row)
+            
+            gray = img.convert("L")
+            gray_pixels = list(gray.getdata())
+            chars = "@%#*+=-:. "
+            ascii_str = ""
+            for y in range(height):
+                for x in range(width):
+                    p = gray_pixels[y * width + x]
+                    ascii_str += chars[min(p // 25, len(chars)-1)]
+                ascii_str += "\n"
+            
+            return json.dumps({
+                "status": "success",
+                "dimensions": {"width": width, "height": height},
+                "total_pixels": width * height,
+                "pixels": rgb_grid,
+                "ascii_preview": ascii_str
+            }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
     name="analyze_image_colors",
     description="Analyze image color palette: returns dominant colors, average color, and color distribution."
 )
@@ -122,7 +202,7 @@ def analyze_image_colors(image_path: str, num_colors: int = 8) -> str:
     try:
         try:
             from sklearn.cluster import KMeans
-            with Image.open(path) as img:
+            with load_any(path) as img:
                 img = img.convert("RGB")
                 img.thumbnail((200, 200))
                 pixels = np.array(img).reshape(-1, 3)
@@ -155,8 +235,7 @@ def analyze_image_colors(image_path: str, num_colors: int = 8) -> str:
                     "unique_colors_estimate": len(np.unique(pixels.view(np.void), axis=0))
                 }, indent=2)
         except ImportError:
-            # Fallback without sklearn
-            with Image.open(path) as img:
+            with load_any(path) as img:
                 img = img.convert("RGB")
                 img.thumbnail((200, 200))
                 pixels = np.array(img).reshape(-1, 3)
