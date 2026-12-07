@@ -8,6 +8,8 @@ from PIL import Image
 import numpy as np
 import io
 import rawpy
+import subprocess
+from typing import Optional, List
 
 app = MCPServer(
     name="cli-vision-bridge",
@@ -19,6 +21,32 @@ def load_any(path):
     if path.suffix.lower() == '.cr2':
         with rawpy.imread(str(path)) as raw:
             return Image.fromarray(raw.postprocess())
+    if path.suffix.lower() in ('.heic', '.heif'):
+        try:
+            return Image.open(path)
+        except Exception:
+            result = subprocess.run(
+                ["heif-convert", str(path), "/tmp/__heic_conv.png"],
+                capture_output=True, text=True
+            )
+            if result.returncode == 0:
+                return Image.open("/tmp/__heic_conv.png")
+            raise Exception(f"HEIC not supported. Install libheif: {result.stderr}")
+    if path.suffix.lower() == '.psd':
+        return Image.open(path)
+    if path.suffix.lower() in ('.ai', '.eps'):
+        try:
+            import cairosvg
+            return cairosvg.svg2png(url=str(path), output_width=1024)
+        except ImportError:
+            raise Exception("AI/EPS support requires 'pip install cairosvg'")
+    if path.suffix.lower() == '.pdf':
+        try:
+            from pdf2image import convert_from_path
+            pages = convert_from_path(str(path), first_page=1, last_page=1)
+            return pages[0]
+        except ImportError:
+            raise Exception("PDF support requires 'pip install pdf2image poppler-utils'")
     return Image.open(path)
 
 @app.tool(
@@ -62,6 +90,23 @@ def extract_video_frames(video_path: str, interval_seconds: int = 5, max_frames:
     path = Path(video_path).expanduser().resolve()
     if not path.exists():
         return json.dumps({"error": f"File not found: {path}"})
+
+    # Handle raw video formats via ffprobe/ffmpeg
+    raw_exts = ('.braw', '.r3d', '.ari', '.mxf')
+    if path.suffix.lower() in raw_exts:
+        try:
+            import subprocess
+            # Extract first frame using ffmpeg
+            out_path = f"/tmp/__raw_frame_{path.stem}.png"
+            result = subprocess.run([
+                'ffmpeg', '-y', '-i', str(path),
+                '-vframes', '1', '-q:v', '2', out_path
+            ], capture_output=True, text=True, timeout=30)
+            if result.returncode == 0 and Path(out_path).exists():
+                return extract_video_frames(out_path, interval_seconds, max_frames)
+            raise Exception(f"Raw video format requires ffmpeg: {result.stderr}")
+        except Exception as e:
+            return json.dumps({"error": f"Raw video: {e}"})
 
     cap = cv2.VideoCapture(str(path))
     extracted = []
