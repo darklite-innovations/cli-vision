@@ -11,10 +11,47 @@ import rawpy
 import subprocess
 from typing import Optional, List
 
+
+# ============================================================
+# SUPPORTED FORMATS REFERENCE
+# ============================================================
+SUPPORTED_FORMATS = {
+    "images": {
+        "raster": ["png", "jpg", "jpeg", "jpe", "jfif", "webp", "bmp", "dib", "tiff", "tif", "gif", "ico", "ppm", "pgm", "pbm", "pnm", "exr", "hdr", "pic", "avif", "jxl", "tga", "vda", "icb", "pcx", "dds"],
+        "raw": ["cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "dng", "orf", "rw2", "raw", "pef", "raf", "srw", "x3f", "iiq", "3fr", "k25", "kdc", "dcr", "mef", "mos", "mrw"],
+        "vector": ["svg", "svgz", "ai", "eps", "epsi", "ps", "pdf"],
+        "layered": ["psd", "psb"],
+        "modern": ["heic", "heif", "avif", "jxl"]
+    },
+    "video": {
+        "standard": ["mp4", "m4v", "mkv", "mk3d", "mov", "qt", "avi", "webm", "flv", "f4v", "wmv", "asf", "ts", "mts", "m2ts", "vob", "ogv", "ogg", "3gp", "3g2", "rm", "rmvb"],
+        "raw": ["braw", "r3d", "ari", "mxf", "cine", "raw"]
+    },
+    "audio": ["mp3", "m4a", "aac", "flac", "alac", "wav", "aiff", "ape", "ogg", "opus", "wma"],
+    "documents": ["pdf"]
+}
+
+def get_supported_formats() -> dict:
+    """Return all supported file extensions organized by category."""
+    return SUPPORTED_FORMATS
+
+def is_supported(file_path: str) -> bool:
+    """Check if a file extension is supported."""
+    ext = Path(file_path).suffix.lower().lstrip('.')
+    for category in SUPPORTED_FORMATS.values():
+        if isinstance(category, dict):
+            for subcat in category.values():
+                if ext in subcat:
+                    return True
+        elif isinstance(category, list):
+            if ext in category:
+                return True
+    return False
+
 app = MCPServer(
-    name="cli-vision-bridge",
+    name="universal-media-mcp",
     version="1.0.0",
-    description="Allows CLI agents to see and analyze media files."
+    description="Universal media analysis for CLI agents: images (PNG, JPG, WebP, HEIC, RAW, PSD, AI, SVG, PDF), videos (MP4, MKV, WebM, MOV, RAW), audio metadata, and documents. Supports 100+ formats with true-color terminal rendering, pixel extraction, and frame analysis."
 )
 
 def load_any(path):
@@ -482,6 +519,45 @@ def compare_images(image_path1: str, image_path2: str) -> str:
         }, indent=2)
     except Exception as e:
         return json.dumps({"error": str(e)})
+
+
+
+@app.tool(
+    name="list_supported_formats",
+    description="List all supported file extensions organized by category (images, video, audio, documents)."
+)
+def list_supported_formats() -> str:
+    import json
+    return json.dumps(get_supported_formats(), indent=2)
+
+@app.tool(
+    name="check_format_support",
+    description="Check if a specific file extension or path is supported by the MCP server."
+)
+def check_format_support(file_path: str) -> str:
+    import json
+    ext = Path(file_path).suffix.lower().lstrip('.')
+    supported = is_supported(file_path)
+    category = None
+    subcategory = None
+    for cat, subcats in SUPPORTED_FORMATS.items():
+        if isinstance(subcats, dict):
+            for subcat_name, exts in subcats.items():
+                if ext in exts:
+                    category = cat
+                    subcategory = subcat_name
+                    break
+        elif isinstance(subcats, list):
+            if ext in subcats:
+                category = cat
+                break
+    return json.dumps({
+        "file_path": file_path,
+        "extension": ext,
+        "supported": supported,
+        "category": category,
+        "subcategory": subcategory
+    }, indent=2)
 
 if __name__ == "__main__":
     app.run()
