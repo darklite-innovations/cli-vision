@@ -110,5 +110,254 @@ def image_ascii_preview(image_path: str, width: int = 60) -> str:
     except Exception as e:
         return json.dumps({"error": str(e)})
 
+@app.tool(
+    name="analyze_image_colors",
+    description="Analyze image color palette: returns dominant colors, average color, and color distribution."
+)
+def analyze_image_colors(image_path: str, num_colors: int = 8) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        try:
+            from sklearn.cluster import KMeans
+            with Image.open(path) as img:
+                img = img.convert("RGB")
+                img.thumbnail((200, 200))
+                pixels = np.array(img).reshape(-1, 3)
+                
+                kmeans = KMeans(n_clusters=min(num_colors, len(pixels)), random_state=42, n_init=10)
+                kmeans.fit(pixels)
+                
+                colors = kmeans.cluster_centers_.astype(int)
+                labels = kmeans.labels_
+                from collections import Counter
+                counts = Counter(labels)
+                total = len(labels)
+                
+                dominant_colors = []
+                for idx, count in counts.most_common():
+                    color = colors[idx]
+                    hex_color = '#{:02x}{:02x}{:02x}'.format(*color)
+                    dominant_colors.append({
+                        "rgb": color.tolist(),
+                        "hex": hex_color,
+                        "percentage": round(count / total * 100, 2)
+                    })
+                
+                avg_color = pixels.mean(axis=0).astype(int)
+                avg_hex = '#{:02x}{:02x}{:02x}'.format(*avg_color)
+                
+                return json.dumps({
+                    "dominant_colors": dominant_colors,
+                    "average_color": {"rgb": avg_color.tolist(), "hex": avg_hex},
+                    "unique_colors_estimate": len(np.unique(pixels.view(np.void), axis=0))
+                }, indent=2)
+        except ImportError:
+            # Fallback without sklearn
+            with Image.open(path) as img:
+                img = img.convert("RGB")
+                img.thumbnail((200, 200))
+                pixels = np.array(img).reshape(-1, 3)
+                quantized = (pixels // 32) * 32
+                unique, counts = np.unique(quantized.view(np.void), axis=0, return_counts=True)
+                sorted_idx = np.argsort(counts)[::-1]
+                dominant_colors = []
+                total = len(pixels)
+                for idx in sorted_idx[:num_colors]:
+                    color = unique[idx].view(np.uint8).reshape(3)
+                    hex_color = '#{:02x}{:02x}{:02x}'.format(*color)
+                    dominant_colors.append({
+                        "rgb": color.tolist(),
+                        "hex": hex_color,
+                        "percentage": round(counts[idx] / total * 100, 2)
+                    })
+                avg_color = pixels.mean(axis=0).astype(int)
+                avg_hex = '#{:02x}{:02x}{:02x}'.format(*avg_color)
+                return json.dumps({
+                    "dominant_colors": dominant_colors,
+                    "average_color": {"rgb": avg_color.tolist(), "hex": avg_hex},
+                    "unique_colors_estimate": len(unique)
+                }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
+    name="detect_edges",
+    description="Detect edges in an image using Canny edge detection. Returns edge map as base64 and edge statistics."
+)
+def detect_edges(image_path: str, low_threshold: int = 50, high_threshold: int = 150) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        img = cv2.imread(str(path))
+        if img is None:
+            return json.dumps({"error": "Failed to read image"})
+        
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        edges = cv2.Canny(gray, low_threshold, high_threshold)
+        
+        edge_pixels = np.count_nonzero(edges)
+        total_pixels = edges.shape[0] * edges.shape[1]
+        edge_density = edge_pixels / total_pixels
+        
+        edge_img = Image.fromarray(edges)
+        edge_img.thumbnail((512, 512))
+        buffered = io.BytesIO()
+        edge_img.save(buffered, format="PNG")
+        edge_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+        
+        return json.dumps({
+            "edge_density": round(edge_density, 4),
+            "edge_pixel_count": int(edge_pixels),
+            "total_pixels": int(total_pixels),
+            "data_uri": f"data:image/png;base64,{edge_base64}"
+        }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
+    name="detect_qr_codes",
+    description="Detect and decode QR codes and barcodes in an image using OpenCV."
+)
+def detect_qr_codes(image_path: str) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        img = cv2.imread(str(path))
+        if img is None:
+            return json.dumps({"error": "Failed to read image"})
+        
+        qr_detector = cv2.QRCodeDetector()
+        retval, decoded_info, points, straight_qrcode = qr_detector.detectAndDecodeMulti(img)
+        
+        results = []
+        if retval and decoded_info:
+            for i, info in enumerate(decoded_info):
+                if info:
+                    results.append({
+                        "type": "qr_code",
+                        "data": info,
+                        "points": points[i].tolist() if points is not None and len(points) > i else []
+                    })
+        
+        try:
+            bd = cv2.barcode_BarcodeDetector()
+            retval_b, decoded_info_b, decoded_type_b, points_b = bd.detectAndDecodeMulti(img)
+            if retval_b and decoded_info_b:
+                for i, info in enumerate(decoded_info_b):
+                    if info:
+                        results.append({
+                            "type": decoded_type_b[i] if i < len(decoded_type_b) else "barcode",
+                            "data": info,
+                            "points": points_b[i].tolist() if points_b is not None and len(points_b) > i else []
+                        })
+        except AttributeError:
+            pass
+        
+        return json.dumps({"detected": results, "count": len(results)}, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
+    name="analyze_image_stats",
+    description="Analyze basic image statistics: brightness, contrast, sharpness, noise estimate."
+)
+def analyze_image_stats(image_path: str) -> str:
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        return json.dumps({"error": f"File not found: {path}"})
+    
+    try:
+        img = cv2.imread(str(path))
+        if img is None:
+            return json.dumps({"error": "Failed to read image"})
+        
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        
+        brightness = float(np.mean(gray))
+        contrast = float(np.std(gray))
+        
+        laplacian = cv2.Laplacian(gray, cv2.CV_64F)
+        sharpness = float(laplacian.var())
+        
+        median = cv2.medianBlur(gray, 3)
+        noise = float(np.mean(np.abs(gray.astype(float) - median.astype(float))))
+        
+        hist = cv2.calcHist([gray], [0], None, [256], [0, 256])
+        hist = hist.flatten()
+        entropy = float(-np.sum((hist/np.sum(hist)) * np.log2(hist/np.sum(hist) + 1e-10)))
+        
+        return json.dumps({
+            "brightness": round(brightness, 2),
+            "contrast": round(contrast, 2),
+            "sharpness": round(sharpness, 2),
+            "noise_estimate": round(noise, 2),
+            "entropy": round(entropy, 2),
+            "dimensions": {"width": gray.shape[1], "height": gray.shape[0]}
+        }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+@app.tool(
+    name="compare_images",
+    description="Compare two images and return difference metrics and visualization."
+)
+def compare_images(image_path1: str, image_path2: str) -> str:
+    path1 = Path(image_path1).expanduser().resolve()
+    path2 = Path(image_path2).expanduser().resolve()
+    if not path1.exists():
+        return json.dumps({"error": f"File not found: {path1}"})
+    if not path2.exists():
+        return json.dumps({"error": f"File not found: {path2}"})
+    
+    try:
+        img1 = cv2.imread(str(path1))
+        img2 = cv2.imread(str(path2))
+        
+        if img1 is None or img2 is None:
+            return json.dumps({"error": "Failed to read one or both images"})
+        
+        if img1.shape != img2.shape:
+            h, w = min(img1.shape[0], img2.shape[0]), min(img1.shape[1], img2.shape[1])
+            img1 = cv2.resize(img1, (w, h))
+            img2 = cv2.resize(img2, (w, h))
+        
+        diff = cv2.absdiff(img1, img2)
+        gray_diff = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
+        
+        mse = float(np.mean((img1.astype(float) - img2.astype(float)) ** 2))
+        if mse > 0:
+            psnr = 20 * np.log10(255.0 / np.sqrt(mse))
+        else:
+            psnr = float('inf')
+        
+        diff_pixels = np.count_nonzero(gray_diff > 10)
+        total_pixels = gray_diff.shape[0] * gray_diff.shape[1]
+        diff_ratio = diff_pixels / total_pixels
+        
+        diff_colored = cv2.applyColorMap(gray_diff, cv2.COLORMAP_JET)
+        diff_img = Image.fromarray(cv2.cvtColor(diff_colored, cv2.COLOR_BGR2RGB))
+        diff_img.thumbnail((512, 512))
+        buffered = io.BytesIO()
+        diff_img.save(buffered, format="PNG")
+        diff_base64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
+        
+        return json.dumps({
+            "mse": round(mse, 2),
+            "psnr": round(psnr, 2) if psnr != float('inf') else "identical",
+            "difference_ratio": round(diff_ratio, 4),
+            "different_pixels": int(diff_pixels),
+            "total_pixels": int(total_pixels),
+            "data_uri": f"data:image/png;base64,{diff_base64}"
+        }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
 if __name__ == "__main__":
     app.run()
