@@ -91,12 +91,6 @@ Ask Opencode directly:
 
 ---
 
-## 🖥️ Interactive Dashboard
-```bash
-cd /home/gg/cli-vision-mcp
-python3 dashboard.py
-```
-Open `http://localhost:8000` — upload files, run tools, see live JSON/ASCII output.
 
 ---
 
