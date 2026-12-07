@@ -1,97 +1,64 @@
 # 👁️ CLI Vision Bridge
 
-**CLI Vision Bridge** is a universal Model Context Protocol (MCP) server that brings computer vision capabilities to text-based CLI coding agents (including **Codex**, **Opencode**, **Claude Code**, **Cursor**, etc.).
+**CLI Vision Bridge** is a universal Model Context Protocol (MCP) server that brings computer vision capabilities to text-based CLI coding agents (like **Opencode**, **Codex**, **Claude Code**, **Cursor**, etc.).
 
-It enables AI assistants to inspect images, analyze frame sequences in videos, generate terminal previews, and parse visual data directly from local files.
-
----
-
-## 🚀 Features
-
-| Tool | Description |
-|------|-------------|
-| **`inspect_image`** | Reads image files (PNG, JPG, WEBP, etc.), resizes them safely, extracts metadata, and generates a Base64 Data URI for multimodal LLMs. |
-| **`extract_video_frames`** | Slices videos (`.mp4`, `.mkv`, `.avi`, `.mov`) into interval-based keyframes for step-by-step visual analysis over time. |
-| **`image_ascii_preview`** | Renders a text-based ASCII representation directly inside standard CLI terminals for quick visual feedback. |
-| **`analyze_image_colors`** | Extracts dominant colors, average color, and color distribution from an image (with optional K-means clustering). |
-| **`detect_edges`** | Performs Canny edge detection, returns edge map visualization and edge density statistics. |
-| **`detect_qr_codes`** | Detects and decodes QR codes and barcodes using OpenCV's built-in detectors. |
-| **`analyze_image_stats`** | Computes brightness, contrast, sharpness (Laplacian variance), noise estimate, and entropy. |
-| **`compare_images`** | Compares two images using MSE, PSNR, pixel difference ratio, and returns a heatmap visualization. |
-| **Web Dashboard** | Localhost UI at `http://localhost:8000` to test media processing manually. |
+It acts as a visual interface for your AI, allowing it to "see" your local project images, videos, and even raw photography files (`.cr2`).
 
 ---
 
-## 📦 Installation & Setup
+## 🚀 Key Features
 
-1. **Clone Repository**:
-   ```bash
-   git clone https://github.com/ggar/CLI-Vision-Bridge.git
-   cd CLI-Vision-Bridge
-   ```
-
-2. **Install Dependencies**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Register MCP Server with CLI Agents**:
-
-   **Opencode / Claude Code / Codex Config** (`~/.config/opencode/config.json` or `mcp.json`):
-   ```json
-   {
-     "mcpServers": {
-       "cli-vision": {
-         "command": "python3",
-         "args": ["/path/to/CLI-Vision-Bridge/vision_mcp.py"]
-       }
-     }
-   }
-   ```
+| Tool | Capability |
+|------|------------|
+| **`inspect_image`** | Inspect images/RAW files, metadata, and generate Base64 URIs for multimodal analysis. |
+| **`extract_video_frames`** | Slice `.mp4`, `.mkv`, `.avi` into interval-based keyframes for visual debugging. |
+| **`image_ascii_preview`** | Get instant visual feedback as ASCII art directly in your terminal. |
+| **`analyze_image_colors`** | Extract color palettes, dominant tones, and hex/RGB distributions. |
+| **`detect_edges`** | Canny edge detection for structural analysis and visual debugging. |
+| **`detect_qr_codes`** | Detect and decode QR codes and barcodes. |
+| **`analyze_image_stats`** | Metric-heavy reports: brightness, contrast, noise, entropy, and sharpness. |
+| **`compare_images`** | Pixel-level difference reporting with heatmap visualizations. |
 
 ---
 
-## 🛠️ Usage Examples
+## 📦 Getting Started
 
-### Analyze Image Colors
+### 1. Requirements
+- Python 3.8+
+- `pip install mcp opencv-python-headless Pillow rawpy scikit-learn`
+
+### 2. Configure Opencode
+Add this to your `~/.config/opencode/opencode.json`:
+
 ```json
 {
-  "name": "analyze_image_colors",
-  "arguments": {"image_path": "~/photo.jpg", "num_colors": 8}
+  "mcp": {
+    "cli-vision": {
+      "type": "local",
+      "command": ["python3", "/home/gg/cli-vision-mcp/vision_mcp.py"],
+      "enabled": true
+    }
+  }
 }
 ```
 
-### Detect Edges
-```json
-{
-  "name": "detect_edges",
-  "arguments": {"image_path": "~/photo.jpg", "low_threshold": 50, "high_threshold": 150}
-}
-```
+### 3. Usage
+Simply ask your agent:
+- *"Inspect this Canon RAW image: /path/to/photo.cr2"*
+- *"Compare this before/after image pair"*
+- *"Does this image contain any QR codes?"*
+- *"Extract key frames from this video every 10 seconds"*
 
-### Detect QR Codes
-```json
-{
-  "name": "detect_qr_codes",
-  "arguments": {"image_path": "~/qrcode.png"}
-}
-```
+---
 
-### Analyze Image Statistics
-```json
-{
-  "name": "analyze_image_stats",
-  "arguments": {"image_path": "~/photo.jpg"}
-}
-```
+## 🛠️ Local Web Dashboard
+Run the built-in dashboard to test media processing locally:
 
-### Compare Two Images
-```json
-{
-  "name": "compare_images",
-  "arguments": {"image_path1": "~/before.jpg", "image_path2": "~/after.jpg"}
-}
+```bash
+cd /home/gg/cli-vision-mcp
+python3 web_dashboard.py
 ```
+Open `http://localhost:8000` to interact with files directly.
 
 ---
 
