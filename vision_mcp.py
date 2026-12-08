@@ -2,6 +2,11 @@ from mcp.server.mcpserver import MCPServer
 import base64
 import json
 import mimetypes
+import os
+import re
+import shutil
+import tempfile
+import urllib.request
 from pathlib import Path
 import cv2
 from PIL import Image
@@ -31,6 +36,200 @@ SUPPORTED_FORMATS = {
     "documents": ["pdf"]
 }
 
+def _tmp_media_dir() -> Path:
+    d = Path(os.environ.get("CLI_VISION_TMP", "/tmp/opencode/cli-vision"))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _save_bytes_to_temp(data: bytes, suffix: str = ".png") -> Path:
+    fd, name = tempfile.mkstemp(prefix="pasted_", suffix=suffix, dir=str(_tmp_media_dir()))
+    os.close(fd)
+    p = Path(name)
+    p.write_bytes(data)
+    return p
+
+
+def _read_clipboard_image() -> Path:
+    """Try to read an image from the system clipboard (Wayland/X11/macOS)."""
+    # Wayland
+    if shutil.which("wl-paste"):
+        r = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            return _save_bytes_to_temp(r.stdout, ".png")
+        # sometimes only text/uri list is available
+        r = subprocess.run(["wl-paste", "--no-newline"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            text = r.stdout.decode("utf-8", errors="ignore").strip()
+            p = _maybe_path_from_text(text)
+            if p:
+                return p
+
+    # X11
+    if shutil.which("xclip"):
+        # Prefer image data from clipboard
+        r = subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", "-o"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            return _save_bytes_to_temp(r.stdout, ".png")
+        # Fallback: maybe clipboard contains a file path/URI (copied file)
+        r = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            text = r.stdout.decode("utf-8", errors="ignore").strip()
+            p = _maybe_path_from_text(text)
+            if p:
+                return p
+    if shutil.which("xsel"):
+        r = subprocess.run(["xsel", "--clipboard", "--output"], capture_output=True)
+        if r.returncode == 0 and r.stdout:
+            text = r.stdout.decode("utf-8", errors="ignore").strip()
+            p = _maybe_path_from_text(text)
+            if p:
+                return p
+
+    # macOS
+    if shutil.which("pngpaste"):
+        out = _tmp_media_dir() / "clipboard.png"
+        r = subprocess.run(["pngpaste", str(out)], capture_output=True)
+        if r.returncode == 0 and out.exists() and out.stat().st_size > 0:
+            return out
+    if shutil.which("osascript"):
+        out = _tmp_media_dir() / "clipboard.png"
+        script = (
+            'set outFile to (POSIX file "' + str(out) + '")\n'
+            'try\n'
+            'set pngData to the clipboard as «class PNGf»\n'
+            'set f to open for access outFile with write permission\n'
+            'set eof f to 0\n'
+            'write pngData to f\n'
+            'close access f\n'
+            'return "ok"\n'
+            'on error\n'
+            'try\nclose access outFile\nend try\n'
+            'return "no"\n'
+            'end try'
+        )
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+        if r.returncode == 0 and "ok" in (r.stdout or "") and out.exists() and out.stat().st_size > 0:
+            return out
+
+    raise Exception(
+        "No image found in clipboard. Save the pasted image to a file and pass its path, "
+        "or install a clipboard tool (wl-paste/xclip/pngpaste) so clipboard images can be read."
+    )
+
+
+def _maybe_path_from_text(text: str):
+    text = text.strip().strip('"').strip("'")
+    if text.lower().startswith("file://"):
+        text = urllib.request.url2pathname(text[7:])
+    if "\n" in text:
+        # may be a file list; pick first image-like path
+        for line in text.splitlines():
+            line = line.strip()
+            if line.lower().startswith("file://"):
+                line = urllib.request.url2pathname(line[7:])
+            if line and Path(line).expanduser().exists():
+                return Path(line).expanduser().resolve()
+        return None
+    p = Path(text).expanduser()
+    if p.exists():
+        return p.resolve()
+    return None
+
+
+def resolve_media_path(image_path: str, allow_clipboard: bool = True) -> Path:
+    """Resolve a user-supplied image reference to a local file path.
+
+    Accepts:
+    - local file paths (including ~ and file://)
+    - 'clipboard' / 'clip' / 'paste' to read from system clipboard
+    - data:...;base64,... image URIs
+    - raw base64 image payloads
+    - http(s) URLs
+    """
+    if image_path is None:
+        raise Exception("image_path is required")
+    raw = str(image_path).strip()
+    if not raw:
+        if allow_clipboard:
+            return _read_clipboard_image()
+        raise Exception("Empty path")
+
+    # Strip surrounding quotes that some CLIs add
+    if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
+        raw = raw[1:-1].strip()
+
+    lower = raw.lower()
+    if allow_clipboard and lower in {"clipboard", "clip", "paste", "pasted", "from_clipboard", "__clipboard__"}:
+        return _read_clipboard_image()
+
+    # data URI
+    if lower.startswith("data:"):
+        m = re.match(r"^data:([^;,]+)?(;base64)?,(.*)$", raw, re.DOTALL)
+        if not m:
+            raise Exception("Invalid data URI")
+        mime = (m.group(1) or "image/png").lower()
+        is_b64 = bool(m.group(2))
+        payload = m.group(3)
+        if is_b64:
+            data = base64.b64decode(payload, validate=False)
+        else:
+            data = urllib.request.unquote_to_bytes(payload)
+        ext = mimetypes.guess_extension(mime) or ".png"
+        if ext == ".jpe":
+            ext = ".jpg"
+        return _save_bytes_to_temp(data, ext)
+
+    # HTTP(S) URL
+    if lower.startswith("http://") or lower.startswith("https://"):
+        req = urllib.request.Request(raw, headers={"User-Agent": "cli-vision-mcp/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        ext = mimetypes.guess_extension(ctype) or Path(urllib.request.urlparse(raw).path).suffix or ".img"
+        if ext == ".jpe":
+            ext = ".jpg"
+        return _save_bytes_to_temp(data, ext)
+
+    # file:// or normal path
+    candidate = raw
+    if lower.startswith("file://"):
+        candidate = urllib.request.url2pathname(raw[7:])
+    p = Path(candidate).expanduser()
+    if p.exists():
+        return p.resolve()
+
+    # Raw base64 (no data: prefix) - heuristic: long-ish, base64-ish
+    compact = re.sub(r"\s+", "", raw)
+    if len(compact) > 64 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+        try:
+            # support urlsafe base64 too
+            pad = "=" * ((4 - len(compact) % 4) % 4)
+            data = base64.b64decode(compact + pad, validate=False)
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ext = ".png"
+            elif data[:3] == b"\xff\xd8\xff":
+                ext = ".jpg"
+            elif data[:6] in (b"GIF87a", b"GIF89a"):
+                ext = ".gif"
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                ext = ".webp"
+            else:
+                ext = ".img"
+            return _save_bytes_to_temp(data, ext)
+        except Exception:
+            pass
+
+    # Last attempt: maybe the user pasted a path with extra text; extract existing path
+    m = re.search(r"(/[^'\"]+\.(?:png|jpe?g|webp|gif|bmp|tiff?|heic|heif|avif|svg|pdf|cr2|cr3|nef|arw|dng|psd|mp4|mov|mkv|webm))", raw, re.IGNORECASE)
+    if m:
+        p2 = Path(m.group(1)).expanduser()
+        if p2.exists():
+            return p2.resolve()
+
+    raise Exception(f"File not found: {raw}")
+
+
 def get_supported_formats() -> dict:
     """Return all supported file extensions organized by category."""
     return SUPPORTED_FORMATS
@@ -50,8 +249,8 @@ def is_supported(file_path: str) -> bool:
 
 app = MCPServer(
     name="universal-media-mcp",
-    version="1.0.0",
-    description="Universal media analysis for CLI agents: images (PNG, JPG, WebP, HEIC, RAW, PSD, AI, SVG, PDF), videos (MP4, MKV, WebM, MOV, RAW), audio metadata, and documents. Supports 100+ formats with true-color terminal rendering, pixel extraction, and frame analysis."
+    version="1.1.0",
+    description="Universal media analysis for CLI agents: images (PNG, JPG, WebP, HEIC, RAW, PSD, AI, SVG, PDF), videos (MP4, MKV, WebM, MOV, RAW), audio metadata, and documents. Supports 100+ formats with true-color terminal rendering, pixel extraction, and frame analysis. Accepts local paths, URLs, data URIs, base64, and clipboard/pasted images."
 )
 
 def load_any(path):
@@ -88,12 +287,13 @@ def load_any(path):
 
 @app.tool(
     name="inspect_image",
-    description="Inspect an image/RAW file: returns dimensions, format, file size, and a base64 data URI."
+    description="Inspect an image/RAW file: returns dimensions, format, file size, and a base64 data URI. Accepts a local path, file:// path, http(s) URL, data: URI, raw base64, or 'clipboard' to read a pasted image from the system clipboard."
 )
 def inspect_image(image_path: str, max_dimension: int = 1024) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     file_size = path.stat().st_size
     mime_type, _ = mimetypes.guess_type(str(path))
@@ -121,12 +321,13 @@ def inspect_image(image_path: str, max_dimension: int = 1024) -> str:
 
 @app.tool(
     name="extract_video_frames",
-    description="Extract key frames from a video file."
+    description="Extract key frames from a video file. Accepts local path/URL/data URI/base64 or 'clipboard' (for clipboard image). "
 )
 def extract_video_frames(video_path: str, interval_seconds: int = 5, max_frames: int = 5) -> str:
-    path = Path(video_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(video_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
 
     # Handle raw video formats via ffprobe/ffmpeg
     raw_exts = ('.braw', '.r3d', '.ari', '.mxf')
@@ -174,12 +375,13 @@ def extract_video_frames(video_path: str, interval_seconds: int = 5, max_frames:
 
 @app.tool(
     name="image_ascii_preview",
-    description="Renders a text-based ASCII representation of an image."
+    description="Renders a text-based ASCII representation of an image. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def image_ascii_preview(image_path: str, width: int = 60) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         with load_any(path) as img:
@@ -201,12 +403,13 @@ def image_ascii_preview(image_path: str, width: int = 60) -> str:
 
 @app.tool(
     name="paint_ascii",
-    description="Renders an image as colored ANSI escape blocks so the CLI can literally print/paint the picture in the terminal."
+    description="Renders an image as colored ANSI escape blocks so the CLI can literally print/paint the picture in the terminal. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def paint_ascii(image_path: str, width: int = 80) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         with load_any(path) as img:
@@ -230,12 +433,13 @@ def paint_ascii(image_path: str, width: int = 80) -> str:
 
 @app.tool(
     name="get_pixels",
-    description="Returns the full RGB pixel grid of an image so a CLI agent can paint/reconstruct it pixel by pixel."
+    description="Returns the full RGB pixel grid of an image so a CLI agent can paint/reconstruct it pixel by pixel. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def get_pixels(image_path: str, max_dimension: int = 100) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         with load_any(path) as img:
@@ -274,12 +478,13 @@ def get_pixels(image_path: str, max_dimension: int = 100) -> str:
 
 @app.tool(
     name="analyze_image_colors",
-    description="Analyze image color palette: returns dominant colors, average color, and color distribution."
+    description="Analyze image color palette: returns dominant colors, average color, and color distribution. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def analyze_image_colors(image_path: str, num_colors: int = 8) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         try:
@@ -346,12 +551,13 @@ def analyze_image_colors(image_path: str, num_colors: int = 8) -> str:
 
 @app.tool(
     name="detect_edges",
-    description="Detect edges in an image using Canny edge detection. Returns edge map as base64 and edge statistics."
+    description="Detect edges in an image using Canny edge detection. Returns edge map as base64 and edge statistics. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def detect_edges(image_path: str, low_threshold: int = 50, high_threshold: int = 150) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         img = cv2.imread(str(path))
@@ -382,12 +588,13 @@ def detect_edges(image_path: str, low_threshold: int = 50, high_threshold: int =
 
 @app.tool(
     name="detect_qr_codes",
-    description="Detect and decode QR codes and barcodes in an image using OpenCV."
+    description="Detect and decode QR codes and barcodes in an image using OpenCV. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def detect_qr_codes(image_path: str) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         img = cv2.imread(str(path))
@@ -427,12 +634,13 @@ def detect_qr_codes(image_path: str) -> str:
 
 @app.tool(
     name="analyze_image_stats",
-    description="Analyze basic image statistics: brightness, contrast, sharpness, noise estimate."
+    description="Analyze basic image statistics: brightness, contrast, sharpness, noise estimate. Accepts local path/URL/data URI/base64 or 'clipboard' for pasted images."
 )
 def analyze_image_stats(image_path: str) -> str:
-    path = Path(image_path).expanduser().resolve()
-    if not path.exists():
-        return json.dumps({"error": f"File not found: {path}"})
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         img = cv2.imread(str(path))
@@ -467,15 +675,14 @@ def analyze_image_stats(image_path: str) -> str:
 
 @app.tool(
     name="compare_images",
-    description="Compare two images and return difference metrics and visualization."
+    description="Compare two images and return difference metrics and visualization. Accepts local paths/URLs/data URIs/base64 or 'clipboard' for pasted images."
 )
 def compare_images(image_path1: str, image_path2: str) -> str:
-    path1 = Path(image_path1).expanduser().resolve()
-    path2 = Path(image_path2).expanduser().resolve()
-    if not path1.exists():
-        return json.dumps({"error": f"File not found: {path1}"})
-    if not path2.exists():
-        return json.dumps({"error": f"File not found: {path2}"})
+    try:
+        path1 = resolve_media_path(image_path1)
+        path2 = resolve_media_path(image_path2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
     
     try:
         img1 = cv2.imread(str(path1))
@@ -520,6 +727,105 @@ def compare_images(image_path1: str, image_path2: str) -> str:
     except Exception as e:
         return json.dumps({"error": str(e)})
 
+
+
+def _ocr_with_tesseract(img, lang="eng"):
+    import pytesseract
+    # If tesseract binary is missing, pytesseract raises; let caller handle.
+    text = pytesseract.image_to_string(img, lang=lang)
+    data = None
+    try:
+        data = pytesseract.image_to_data(img, lang=lang, output_type=pytesseract.Output.DICT)
+    except Exception:
+        data = None
+    return text, data, "tesseract"
+
+
+def _ocr_with_rapidocr(img):
+    from rapidocr_onnxruntime import RapidOCR
+    engine = RapidOCR()
+    result, _ = engine(np.array(img.convert("RGB")))
+    lines = []
+    if result:
+        for item in result:
+            # item: [box, text, score]
+            if len(item) >= 3:
+                lines.append({"text": str(item[1]), "confidence": float(item[2])})
+            elif len(item) >= 2:
+                lines.append({"text": str(item[1]), "confidence": None})
+    text = "\n".join([l["text"] for l in lines])
+    return text, lines, "rapidocr"
+
+
+@app.tool(
+    name="read_text",
+    description="Read/OCR text from an image or a pasted/clipboard image. Accepts local path/URL/data URI/base64 or 'clipboard'. Returns extracted text. Use this when the user asks what text an image/screenshot says."
+)
+def read_text(image_path: str, lang: str = "eng") -> str:
+    try:
+        path = resolve_media_path(image_path)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+    try:
+        with load_any(path) as img:
+            img = img.convert("RGB")
+            errors = []
+
+            # 1) tesseract (best when installed)
+            try:
+                text, data, engine = _ocr_with_tesseract(img, lang=lang)
+                words = []
+                if isinstance(data, dict) and data.get("text"):
+                    for i, t in enumerate(data["text"]):
+                        t = (t or "").strip()
+                        if not t:
+                            continue
+                        try:
+                            conf = float(data.get("conf", [None]*len(data["text"]))[i])
+                        except Exception:
+                            conf = None
+                        words.append({"text": t, "confidence": conf})
+                return json.dumps({
+                    "status": "success",
+                    "engine": engine,
+                    "file_path": str(path),
+                    "text": (text or "").strip(),
+                    "words": words[:500],
+                }, indent=2)
+            except Exception as e:
+                errors.append(f"tesseract: {e}")
+
+            # 2) rapidocr (pure python)
+            try:
+                text, lines, engine = _ocr_with_rapidocr(img)
+                return json.dumps({
+                    "status": "success",
+                    "engine": engine,
+                    "file_path": str(path),
+                    "text": (text or "").strip(),
+                    "lines": lines[:500],
+                }, indent=2)
+            except Exception as e:
+                errors.append(f"rapidocr: {e}")
+
+            return json.dumps({
+                "status": "error",
+                "file_path": str(path),
+                "error": "No OCR engine available.",
+                "details": errors,
+                "hint": "Install one of: (1) sudo apt install tesseract-ocr (and keep pytesseract) OR (2) pip install --user rapidocr-onnxruntime. Then retry."
+            }, indent=2)
+    except Exception as e:
+        return json.dumps({"error": str(e)})
+
+
+@app.tool(
+    name="ocr_image",
+    description="Alias of read_text. OCR/read text from an image (path/URL/data URI/base64/clipboard)."
+)
+def ocr_image(image_path: str, lang: str = "eng") -> str:
+    return read_text(image_path=image_path, lang=lang)
 
 
 @app.tool(
