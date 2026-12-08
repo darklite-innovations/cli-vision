@@ -64,24 +64,39 @@ pip install pdf2image && sudo apt install poppler-utils  # PDF
 sudo apt install ffmpeg                     # Raw video (BRAW, R3D, ARI)
 ```
 
-### 2. Configure Opencode
-Add to `~/.config/opencode/opencode.json`:
+### 2. Configure Any MCP-Compatible CLI
+
+Add the following configuration to your CLI agent's MCP config file:
+
+**Universal MCP Configuration:**
 ```json
 {
-  "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "universal-media": {
       "type": "local",
-      "command": ["python3", "/home/gg/cli-vision-mcp/vision_mcp.py"],
+      "command": ["python3", "/path/to/universal-media-mcp/vision_mcp.py"],
       "enabled": true
     }
   }
 }
 ```
-Restart Opencode.
+
+**Agent-Specific Config File Locations:**
+| CLI Agent | Config File Path |
+|-----------|-----------------|
+| **Opencode** | `~/.config/opencode/opencode.json` |
+| **Claude Code** | `~/.claude/mcp.json` |
+| **Codex** | `~/.codex/mcp.json` |
+| **Cursor** | `~/.cursor/mcp.json` |
+| **Custom/Other** | Refer to your agent's MCP documentation |
+
+**Path Setup:**
+- Clone the repository: `git clone https://github.com/darklite-innovations/cli-vision.git`
+- Update the path in the command above to match your clone location
+- Restart your CLI agent after adding the configuration
 
 ### 3. Usage Examples
-Ask Opencode directly:
+Ask your AI CLI agent directly:
 - *"Inspect this image: /home/gg/photo.heic"*
 - *"Paint this RAW photo in terminal: /home/gg/IMG_1234.CR2"*
 - *"Get every pixel value: /home/gg/image.png"*
